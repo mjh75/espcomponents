@@ -104,15 +104,15 @@ std::vector<uint8_t> parse_response_bytes(const std::string &response,
 }
 
 std::string format_dtc(uint8_t hi, uint8_t lo) {
-  static const char SYSTEM[] = {'P', 'C', 'B', 'U'};
-  static const char HEX[] = "0123456789ABCDEF";
+  static const char SYSTEM_LETTERS[] = {'P', 'C', 'B', 'U'};
+  static const char HEX_DIGITS[] = "0123456789ABCDEF";
   std::string out;
   out.reserve(5);
-  out.push_back(SYSTEM[(hi >> 6) & 0x03]);
-  out.push_back(HEX[(hi >> 4) & 0x03]);
-  out.push_back(HEX[hi & 0x0F]);
-  out.push_back(HEX[(lo >> 4) & 0x0F]);
-  out.push_back(HEX[lo & 0x0F]);
+  out.push_back(SYSTEM_LETTERS[(hi >> 6) & 0x03]);
+  out.push_back(HEX_DIGITS[(hi >> 4) & 0x03]);
+  out.push_back(HEX_DIGITS[hi & 0x0F]);
+  out.push_back(HEX_DIGITS[(lo >> 4) & 0x0F]);
+  out.push_back(HEX_DIGITS[lo & 0x0F]);
   return out;
 }
 
