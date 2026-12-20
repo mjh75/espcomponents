@@ -57,6 +57,13 @@ class BleElm327Device : public PollingComponent {
   // Checks mode+PID match; calls publish_data() if matched.
   bool on_receive(const std::vector<uint8_t> &bytes);
 
+  // Called with the raw reply (everything received before the '>' prompt) of the
+  // request this device has in flight, before it is reduced to a single byte
+  // vector. Devices whose reply cannot be matched by mode+PID (e.g. Mode 03
+  // trouble codes, which have no PID and may come from several ECUs) override
+  // this. Return true if the reply was consumed.
+  virtual bool on_raw_response(const std::string &, const std::string &) { return false; }
+
   virtual void publish_data(const std::vector<uint8_t> &data) {}
   virtual void dump_config() {}
 
@@ -198,6 +205,8 @@ class BleElm327Component : public Component, public ble_client::BLEClientNode {
   std::string last_sent_command_;
   bool waiting_for_response_{false};
   TxKind in_flight_kind_{TxKind::USER};
+  // Device whose PID request is in flight (nullptr for init / pre / user commands).
+  BleElm327Device *in_flight_dev_{nullptr};
   // The last init command is in flight: READY is entered only once it is
   // answered; on timeout / failed write it is re-sent.
   bool final_init_in_flight_{false};

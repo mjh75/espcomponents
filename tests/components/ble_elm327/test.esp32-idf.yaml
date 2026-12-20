@@ -30,6 +30,18 @@ text_sensor:
     last_error:
       name: "OBD Last Error"
 
+  - platform: ble_elm327
+    name: "OBD Stored DTCs"
+    dtc: stored
+    update_interval: 60s
+
+  - platform: ble_elm327
+    name: "OBD Pending DTCs"
+    dtc: pending
+    update_interval: never
+    pre_commands:
+      - "ATSH 7DF"
+
 sensor:
   - platform: ble_elm327
     timeout_count:

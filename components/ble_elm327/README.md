@@ -26,6 +26,7 @@ Requires an ESP32 with BLE. For a complete vehicle dashboard, see the
 - [Platforms](#platforms)
   - [Sensor](#sensor)
   - [Diagnostics](#diagnostics)
+  - [Trouble Codes (DTC)](#trouble-codes-dtc)
 - [Actions](#actions)
   - [ble_elm327.send_command](#ble_elm327send_command)
 - [Presets](#presets)
@@ -441,6 +442,69 @@ Use it to tune the timing options:
 
 > [!TIP]
 > `NO DATA`, and with the ignition off also `CAN ERROR` / `UNABLE TO CONNECT`, are normal for PIDs your vehicle does not support. A steadily rising `timeout_count` points at an adapter that cannot keep up. Increase `tx_delay` or reduce polling rates, and consider `auto_recovery: true`.
+
+### Trouble Codes (DTC)
+
+A `text_sensor` with the `dtc` option reads the diagnostic trouble codes (the codes behind the check engine light) and publishes them as a comma separated string such as `P0133,P0171`, or `none` when the vehicle reports no codes.
+
+```yaml
+text_sensor:
+  - platform: ble_elm327
+    name: "Stored DTCs"
+    id: dtc_stored
+    dtc: stored            # stored (mode 03) | pending (mode 07) | permanent (mode 0A)
+    update_interval: 60s   # default; or `never` and trigger it, see below
+```
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `dtc` | string | **Required** | `stored` (service 03, confirmed codes that light the MIL), `pending` (07, seen in the current or last drive cycle), `permanent` (0A, cleared only by the vehicle itself) |
+| `pre_commands` | list | `[]` | Same as for sensors. See [Per-device Pre-commands](#per-device-pre-commands). |
+| `update_interval` | time | `60s` | How often to request the codes. `never` disables polling. |
+
+It also accepts the usual text sensor options (`name`, `id`, `filters`, `on_value`, …).
+
+**Behaviour**
+
+- The request has no PID and is queued like any other device request, so it shares the adapter with your sensors. It does not need `pid`, `mode` or `formula`.
+- All ECUs that answer are merged and duplicate codes are removed. Multi-frame replies are reassembled and frame padding is dropped.
+- A new state is published only when the list changes, so `on_value` fires when codes appear or disappear.
+- Only emissions-related powertrain codes are reported (this is what services 03 / 07 / 0A cover). Body, ABS or airbag codes need manufacturer specific requests and are not supported.
+- Decoding of CAN replies (ISO 15765-4) is tested against the documented frame layout. Replies from older protocols (J1850, ISO 9141, KWP) have no count byte; they are handled by payload length but have not been verified against a real vehicle.
+- A reply such as `NO DATA`, or no reply (e.g. ignition off), leaves the previous value unchanged.
+- Reading codes does not clear them.
+
+**Poll only when needed:** the check engine light state and the number of stored codes are reported in Mode 01 PID `01`. Read that cheaply and request the code list only when it changes:
+
+```yaml
+sensor:
+  - platform: ble_elm327
+    id: monitor_status
+    name: "Monitor Status Raw"
+    mode: "01"
+    pid: "01"
+    update_interval: 30s
+    internal: true
+    formula: "return a;"   # bit 7 = MIL on, bits 0-6 = number of stored DTCs
+
+  - platform: template
+    name: "DTC Count"
+    accuracy_decimals: 0
+    update_interval: 30s
+    lambda: |-
+      if (isnan(id(monitor_status).state)) return {};
+      return (int) id(monitor_status).state & 0x7F;
+
+binary_sensor:
+  - platform: template
+    name: "Check Engine Light"
+    device_class: problem
+    lambda: |-
+      if (isnan(id(monitor_status).state)) return {};
+      return ((int) id(monitor_status).state & 0x80) != 0;
+    on_press:
+      - component.update: dtc_stored   # read the codes (the sensor above uses `update_interval: never`)
+```
 
 ---
 

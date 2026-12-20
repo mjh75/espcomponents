@@ -29,6 +29,8 @@ static const uint32_t RECONNECT_RETRY_MS = 10000;
 // ── BleElm327Device ─────────────────────────────────────────────────────────
 
 bool BleElm327Device::on_receive(const std::vector<uint8_t> &bytes) {
+  // Devices without a PID (e.g. the DTC text sensor) are fed through on_raw_response().
+  if (pid_.empty()) return false;
   size_t skip = (pid_.size() == 2) ? 2 : 3;
   if (bytes.size() <= skip) return false;
 
@@ -180,6 +182,7 @@ void BleElm327Component::loop() {
     } else {
       in_flight_kind_ = TxKind::USER;
     }
+    in_flight_dev_ = in_flight_kind_ == TxKind::DEVICE ? item.dev : nullptr;
 
     // Init commands, a manual ATZ, and every command until a PID request gets a
     // normal reply after (re)init / a timeout / an error reply use the long
@@ -628,6 +631,9 @@ void BleElm327Component::process_response(const std::string &response, bool expe
   }
 
   if (elm_state_ != ElmState::READY) return;
+
+  // Devices that need the raw reply (e.g. DTCs from several ECUs) get it first.
+  if (expected && in_flight_dev_ != nullptr && in_flight_dev_->on_raw_response(response, last_sent_command_)) return;
 
   std::vector<uint8_t> bytes = parse_response_bytes(response, last_sent_command_);
   if (bytes.empty()) return;

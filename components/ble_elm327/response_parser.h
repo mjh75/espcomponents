@@ -34,6 +34,41 @@ std::string normalize_command(const std::string &cmd);
 std::vector<uint8_t> parse_response_bytes(const std::string &response,
                                            const std::string &last_sent_command_normalized);
 
+// Result of decoding a reply to a Mode 03 / 07 / 0A (diagnostic trouble code)
+// request.
+struct DtcResult {
+  // True if at least one well-formed message with the expected response code
+  // (0x40 + mode) was found. A valid result with no codes means "no DTCs".
+  bool valid{false};
+  // Unique codes (e.g. "P0133"), in order of appearance across all ECUs.
+  std::vector<std::string> codes;
+};
+
+// Formats one 2-byte DTC as the usual 5-character code. The two top bits of
+// `hi` select the system (P, C, B, U), the next two the first digit, and the
+// remaining 3 nibbles are hex digits: 0x01 0x33 -> "P0133", 0xC1 0x23 -> "U0123".
+std::string format_dtc(uint8_t hi, uint8_t lo);
+
+// Decodes the reply to a "03" (stored), "07" (pending) or "0A" (permanent)
+// request. `request_mode` is the numeric mode (0x03, 0x07, 0x0A).
+//
+// Unlike parse_response_bytes() this keeps ECU replies apart: with a functional
+// request several ECUs may answer, each as a single line or as an indexed
+// multi-frame message ("0:", "1:", ...). Each message is decoded on its own and
+// the codes are merged. Lines that are not pure hex (status text) are ignored.
+//
+//  - CAN (ISO 15765-4): `4x <count> <pairs...>`; the count byte is honoured and
+//    the 3-digit byte-count line the adapter prints before multi-frame
+//    messages is used to drop frame padding. Multi-frame messages are always
+//    treated as CAN.
+//  - Non-CAN (J1850 / ISO 9141 / KWP): `4x <pairs...>` without a count byte.
+//    For a single-line reply the two forms are told apart by the parity of the
+//    payload length (count byte + pairs is odd, pairs only is even).
+//  - `00 00` pairs (padding) are skipped. Negative responses (7F ...) and
+//    messages with another response code are ignored.
+DtcResult parse_dtc_response(const std::string &response, const std::string &last_sent_command_normalized,
+                             uint8_t request_mode);
+
 // Detects ELM327 status / error replies in a response (everything received
 // before the '>' prompt). Returns a short label such as "NO DATA", "STOPPED",
 // "?", "BUFFER FULL", "CAN ERROR", "UNABLE TO CONNECT" or "ERRxx", or an empty

@@ -20,6 +20,9 @@ using esphome::ble_elm327::pre_commands_applied;
 using esphome::ble_elm327::command_resets_adapter;
 using esphome::ble_elm327::decide_dequeue;
 using esphome::ble_elm327::DequeueAction;
+using esphome::ble_elm327::DtcResult;
+using esphome::ble_elm327::format_dtc;
+using esphome::ble_elm327::parse_dtc_response;
 
 namespace {
 
@@ -363,6 +366,119 @@ void test_decide_dequeue() {
 
 }  // namespace
 
+
+// ── DTC (Mode 03 / 07 / 0A) decoding ─────────────────────────────────────────
+
+void require_codes(const DtcResult &r, const std::vector<std::string> &expected, const char *message) {
+  if (r.codes != expected) {
+    std::cerr << "FAIL: " << message << "\n  actual:  ";
+    for (const auto &c : r.codes) std::cerr << c << ' ';
+    std::cerr << "\n  expected:";
+    for (const auto &c : expected) std::cerr << ' ' << c;
+    std::cerr << '\n';
+    g_failures++;
+  }
+}
+
+void test_format_dtc_systems_and_digits() {
+  require(format_dtc(0x01, 0x33) == "P0133", "01 33 -> P0133");
+  require(format_dtc(0x41, 0x23) == "C0123", "41 23 -> C0123");
+  require(format_dtc(0x81, 0x23) == "B0123", "81 23 -> B0123");
+  require(format_dtc(0xC1, 0x23) == "U0123", "C1 23 -> U0123");
+  require(format_dtc(0x31, 0x71) == "P3171", "second digit is bits 5-4 (P3xxx)");
+  require(format_dtc(0x0A, 0xBC) == "P0ABC", "hex digits are upper case");
+}
+
+void test_dtc_can_no_codes() {
+  auto r = parse_dtc_response("03\r43 00\r\r", "03", 0x03);
+  require(r.valid, "43 00 is a valid reply");
+  require_codes(r, {}, "43 00 means no DTCs (command echo ignored)");
+}
+
+void test_dtc_can_single_frame() {
+  auto r = parse_dtc_response("43 02 01 33 01 71 \r\r", "03", 0x03);
+  require(r.valid, "single frame is valid");
+  require_codes(r, {"P0133", "P0171"}, "two DTCs in one CAN frame");
+}
+
+void test_dtc_can_multi_frame_drops_padding() {
+  // 4 DTCs = 10 payload bytes; the last frame is padded to 7 bytes with AA.
+  std::string response = "00A\r0: 43 04 01 33 01 71\r1: 03 01 02 03 AA AA AA\r\r";
+  auto r = parse_dtc_response(response, "03", 0x03);
+  require(r.valid, "multi-frame is valid");
+  require_codes(r, {"P0133", "P0171", "P0301", "P0203"},
+                "byte-count line truncates frame padding (no U2AAA code)");
+}
+
+void test_dtc_count_byte_bounds_pairs_without_count_line() {
+  // Odd payload: count = 1, the trailing AA AA is padding, not a code.
+  auto r = parse_dtc_response("43 01 01 33 AA AA\r", "03", 0x03);
+  require_codes(r, {"P0133"}, "count byte limits the decoded pairs");
+}
+
+void test_dtc_multiple_ecus_are_merged_and_deduplicated() {
+  std::string response = "43 01 01 33\r43 02 01 33 03 00\r43 00\r\r";
+  auto r = parse_dtc_response(response, "03", 0x03);
+  require(r.valid, "multi-ECU reply is valid");
+  require_codes(r, {"P0133", "P0300"}, "codes from all ECUs merged, duplicates removed");
+}
+
+void test_dtc_single_line_ecu_plus_multi_frame_ecu() {
+  // parse_response_bytes() would drop the single-line reply once an indexed
+  // reply is present; the DTC parser keeps both.
+  std::string response = "43 01 01 33\r008\r0: 43 03 03 00 03 01\r1: 04 20 AA AA AA AA AA\r\r";
+  auto r = parse_dtc_response(response, "03", 0x03);
+  require_codes(r, {"P0133", "P0300", "P0301", "P0420"}, "single-line and multi-frame ECUs both decoded");
+}
+
+void test_dtc_non_can_has_no_count_byte() {
+  auto r = parse_dtc_response("43 01 33 01 71 00 00\r", "03", 0x03);
+  require(r.valid, "non-CAN reply is valid");
+  require_codes(r, {"P0133", "P0171"}, "J1850/KWP style reply: pairs only, 00 00 padding skipped");
+}
+
+void test_dtc_all_padding_means_no_codes() {
+  auto r = parse_dtc_response("43 00 00 00 00 00 00\r", "03", 0x03);
+  require(r.valid, "padded empty reply is valid");
+  require_codes(r, {}, "00 00 pairs are not codes");
+}
+
+void test_dtc_status_text_and_negative_responses_are_not_valid() {
+  require(!parse_dtc_response("SEARCHING...\rNO DATA\r", "03", 0x03).valid, "NO DATA is not a DTC reply");
+  require(!parse_dtc_response("7F 03 11\r", "03", 0x03).valid, "negative response is ignored");
+  require(!parse_dtc_response("", "03", 0x03).valid, "empty response is not valid");
+  require(!parse_dtc_response("?\r", "03", 0x03).valid, "? is not valid");
+}
+
+void test_dtc_modes_07_and_0a_use_their_own_response_code() {
+  auto pending = parse_dtc_response("47 01 03 00\r", "07", 0x07);
+  require(pending.valid, "mode 07 reply is valid");
+  require_codes(pending, {"P0300"}, "pending code decoded");
+
+  auto permanent = parse_dtc_response("4A 01 04 20\r", "0a", 0x0A);
+  require_codes(permanent, {"P0420"}, "permanent code decoded");
+
+  require(!parse_dtc_response("43 01 01 33\r", "07", 0x07).valid, "a mode 03 reply is not a mode 07 reply");
+}
+
+void test_dtc_spaces_off_adapter_format() {
+  // The component initialises the adapter with ATS0 (no spaces) and ATH0.
+  auto single = parse_dtc_response("430201330171\r\r", "03", 0x03);
+  require_codes(single, {"P0133", "P0171"}, "ATS0 single frame");
+
+  auto multi = parse_dtc_response("00A\r0:430401330171\r1:03010203AAAAAA\r\r", "03", 0x03);
+  require_codes(multi, {"P0133", "P0171", "P0301", "P0203"}, "ATS0 multi-frame with padding");
+
+  auto none = parse_dtc_response("03\r4300\r\r", "03", 0x03);
+  require(none.valid && none.codes.empty(), "ATS0 no codes");
+}
+
+void test_dtc_message_without_zero_index_line_still_assembles() {
+  // Some adapters omit the byte-count line; the "0:" line alone starts a message.
+  auto r = parse_dtc_response("0: 43 03 01 33 01 71\r1: 03 00 AA AA AA AA AA\r", "03", 0x03);
+  require_codes(r, {"P0133", "P0171", "P0300"}, "multi-frame without count line (count byte bounds it)");
+}
+
 int main() {
   test_multiline_hex_index_regression_uppercase();
   test_multiline_hex_index_regression_full_range();
@@ -391,6 +507,19 @@ int main() {
   test_reset_commands_inside_pre_commands_do_not_livelock();
   test_decide_dequeue();
   test_failed_pre_command_cycle();
+  test_format_dtc_systems_and_digits();
+  test_dtc_can_no_codes();
+  test_dtc_can_single_frame();
+  test_dtc_can_multi_frame_drops_padding();
+  test_dtc_count_byte_bounds_pairs_without_count_line();
+  test_dtc_multiple_ecus_are_merged_and_deduplicated();
+  test_dtc_single_line_ecu_plus_multi_frame_ecu();
+  test_dtc_non_can_has_no_count_byte();
+  test_dtc_all_padding_means_no_codes();
+  test_dtc_status_text_and_negative_responses_are_not_valid();
+  test_dtc_modes_07_and_0a_use_their_own_response_code();
+  test_dtc_spaces_off_adapter_format();
+  test_dtc_message_without_zero_index_line_still_assembles();
 
   if (g_failures > 0) {
     std::cerr << g_failures << " ble_elm327 parser test(s) failed\n";
